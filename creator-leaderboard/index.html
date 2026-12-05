@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Creator Leaderboard</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:24px 16px;min-height:100vh;background:linear-gradient(160deg,#dff3ff,#a9d8ff 55%,#c9e4ff);color:#10345c;font:15px ui-rounded,"Nunito","Segoe UI",system-ui,sans-serif}
+main{max-width:900px;margin:auto}
+h1{font-size:2.2rem;margin:0 0 4px;color:#0b66c3;text-align:center}
+p{color:#3d6185}
+main>p{text-align:center}
+.card{background:#ffffffd9;border:2px solid #fff;border-radius:30px;padding:20px;margin:18px 0;box-shadow:0 10px 30px #2b7fd92e}
+.grid{display:grid;grid-template-columns:2fr 1fr;gap:8px;margin-bottom:8px}
+input{width:100%;min-width:0;padding:12px 18px;border-radius:999px;border:2px solid #bfe0ff;background:#f4faff;color:inherit;font:inherit}
+input:focus{outline:3px solid #6cbcff;border-color:#fff}
+button{padding:11px 20px;border:0;border-radius:999px;background:linear-gradient(#5cc2ff,#1479e0);color:#fff;font:inherit;font-weight:700;cursor:pointer;box-shadow:inset 0 2px 4px #fff8,0 4px 10px #1479e044}
+button.alt{background:#d9efff;color:#0b5aad}
+button:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{padding:12px 8px;text-align:left;border-bottom:2px solid #dceeff}
+a{color:#0b66c3}
+.win{font-weight:800;color:#007a68}
+#status{font-weight:700}
+.pic{width:34px;height:34px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:8px;border:2px solid #fff;box-shadow:0 2px 8px #1479e055}
+.user{display:flex;align-items:center;min-width:0}
+.user .pic{flex:none}
+</style>
+</head>
+<body>
+<main>
+<h1>🏆 Creator Leaderboard</h1>
+<p>On each platform, a creator earns 1 point for every other creator they out-follow. Margin doesn't matter. Ties earn nothing.</p>
+
+<form class="card" id="form">
+  <input id="name" placeholder="Creator name" required style="margin-bottom:8px">
+  <div id="fields"></div>
+  <p>Type usernames. Use a count box only if you want to enter a number yourself (needed for TikTok).</p>
+  <div class="row"><button id="save">Add creator</button><button type="button" class="alt" id="cancel">Clear</button><button type="button" class="alt" id="refresh">Refresh all counts</button></div>
+  <p id="status" role="status"></p>
+</form>
+
+<div class="card scroll" id="board"></div>
+
+<div class="row">
+  <button class="alt" id="export">Export data</button>
+  <button class="alt" id="import">Import data</button>
+  <input type="file" id="file" accept=".json" hidden>
+</div>
+
+</main>
+<script>
+const P=[['yt','YouTube'],['tw','Twitch'],['tt','TikTok'],['ig','Instagram']];
+const $=id=>document.getElementById(id);
+const store={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let list=[],editing=null;
+try{list=JSON.parse(store.get('creators'))||[]}catch{}
+
+$('fields').innerHTML=P.map(([k,n])=>`<div class="grid"><div class="user"><span id="${k}Pic"></span><input id="${k}Url" placeholder="${n} username"></div><input id="${k}" placeholder="${k==='tt'?'Followers':'Count (auto)'}"></div>`).join('');
+
+function parse(s){
+  s=String(s).trim().replace(/[,\s]/g,'');
+  if(!s)return 0;
+  const m=s.match(/^(\d+(?:\.\d+)?)([kmb])?$/i);
+  return m?Math.round(m[1]*({k:1e3,m:1e6,b:1e9}[(m[2]||'').toLowerCase()]||1)):NaN;
+}
+function rank(){
+  const r=list.map(c=>({...c,points:P.reduce((t,[k])=>t+list.filter(o=>c[k]>o[k]).length,0)}))
+    .sort((a,b)=>b.points-a.points);
+  r.forEach((c,i)=>c.rank=i&&c.points===r[i-1].points?r[i-1].rank:i+1);
+  return r;
+}
+const BASE={yt:'https://youtube.com/@',tw:'https://twitch.tv/',tt:'https://tiktok.com/@',ig:'https://instagram.com/'};
+const user=v=>String(v||'').trim().replace(/\/+$/,'').split(/[?#]/)[0].split('/').pop().replace(/^@/,'');
+function link(k,u,text){
+  return u?`<a href="${esc(BASE[k]+encodeURIComponent(u))}" target="_blank" rel="noopener">${text}</a>`:text;
+}
+async function lookup(k,u){
+  const r=await fetch(`/api/followers?platform=${k}&user=${encodeURIComponent(u)}`);
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error||'lookup unavailable');
+  return j;
+}
+const safePic=a=>/^https:\/\//i.test(a||'')?a:'';
+const img=a=>safePic(a)?`<img class="pic" src="${esc(a)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">`:'';
+const face=c=>img(P.map(([k])=>c[k+'Pic']).find(safePic));
+P.filter(([k])=>k!=='tt').forEach(([k])=>$(k+'Url').addEventListener('change',async()=>{
+  const u=user($(k+'Url').value);$(k+'Pic').innerHTML='';
+  if(!u)return;
+  try{const j=await lookup(k,u);if(user($(k+'Url').value)===u)$(k+'Pic').innerHTML=img(j.avatar)}catch{}
+}));
+function render(){
+  const max={};P.forEach(([k])=>max[k]=Math.max(0,...list.map(c=>c[k])));
+  $('board').innerHTML=list.length?`<table><tr><th>Rank</th><th>Creator</th>${P.map(p=>`<th>${p[1]}</th>`).join('')}<th>Points</th><th></th></tr>${rank().map(c=>`<tr><td>${['🥇','🥈','🥉'][c.rank-1]||c.rank}</td><td>${face(c)}${esc(c.name)}</td>${P.map(([k])=>`<td class="${c[k]&&c[k]===max[k]?'win':''}">${img(c[k+'Pic'])}${link(k,c[k+'Url'],c[k].toLocaleString('en-US'))}</td>`).join('')}<td><b>${c.points}</b></td><td><button class="alt" data-edit="${esc(c.id)}">Edit</button> <button class="alt" data-del="${esc(c.id)}">✕</button></td></tr>`).join('')}</table>`:'<p>No creators yet. Add at least two to compare.</p>';
+}
+function save(){store.set('creators',JSON.stringify(list));render()}
+function reset(){editing=null;$('form').reset();P.forEach(([k])=>$(k+'Pic').innerHTML='');$('save').textContent='Add creator'}
+function busy(on){document.querySelectorAll('button').forEach(x=>x.disabled=on)}
+
+$('form').onsubmit=async e=>{
+  e.preventDefault();
+  const old=list.find(o=>o.id===editing);
+  const c={id:editing||String(Date.now()),name:$('name').value.trim()};
+  const errors=[];
+  busy(true);$('status').textContent='Fetching counts...';
+  for(const [k,n] of P){
+    const u=user($(k+'Url').value),typed=$(k).value.trim();
+    c[k+'Url']=u;c[k+'M']=!!typed;c[k]=0;
+    c[k+'Pic']='';
+    if(typed){c[k]=parse(typed);if(Number.isNaN(c[k]))errors.push(n+': enter a number like 12.5K')}
+    if(u&&k!=='tt')try{
+      const j=await lookup(k,u);c[k+'Pic']=j.avatar;
+      if(!typed){if(!Number.isFinite(j.count))throw new Error('count is hidden, type it in');c[k]=j.count}
+    }catch(x){if(!typed)errors.push(n+': '+x.message)}
+    if(u&&k==='tt'&&!typed)errors.push('TikTok: type the follower count');
+  }
+  busy(false);
+  if(errors.length){$('status').textContent='Not saved. '+errors.join('. ');return}
+  list=old?list.map(o=>o.id===c.id?c:o):[...list,c];
+  $('status').textContent='Saved.';reset();save();
+};
+$('refresh').onclick=async()=>{
+  let failed=0;busy(true);$('status').textContent='Refreshing...';
+  for(const c of list)for(const [k] of P){
+    if(k==='tt'||!c[k+'Url'])continue;
+    try{
+      const j=await lookup(k,c[k+'Url']);c[k+'Pic']=j.avatar;
+      if(!c[k+'M']){if(Number.isFinite(j.count))c[k]=j.count;else failed++}
+    }catch{failed++}
+  }
+  busy(false);save();
+  $('status').textContent=failed?failed+' lookups failed; old counts kept.':'Counts refreshed.';
+};
+$('cancel').onclick=reset;
+$('board').onclick=e=>{
+  const {edit,del}=e.target.dataset;
+  if(del&&confirm('Remove this creator?')){list=list.filter(c=>c.id!==del);if(editing===del)reset();save()}
+  if(edit){
+    const c=list.find(c=>c.id===edit);editing=edit;$('name').value=c.name;
+    P.forEach(([k])=>{$(k).value=c[k+'M']?c[k]:'';$(k+'Url').value=c[k+'Url']||'';$(k+'Pic').innerHTML=img(c[k+'Pic'])});
+    $('save').textContent='Save changes';scrollTo({top:0,behavior:'smooth'});
+  }
+};
+$('export').onclick=()=>{
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(list)],{type:'application/json'}));
+  a.download='creators.json';a.click();
+};
+$('import').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  try{
+    const data=JSON.parse(await e.target.files[0].text());
+    const next=data.map((c,i)=>{const o={id:String(c.id||i),name:String(c.name)};P.forEach(([k])=>{o[k]=Number(c[k])||0;o[k+'Url']=user(c[k+'Url']);o[k+'M']=!!c[k+'M'];o[k+'Pic']=String(c[k+'Pic']||'')});return o});
+    if(confirm('Replace the current leaderboard?')){list=next;reset();save()}
+  }catch{alert('That file could not be read.')}
+  e.target.value='';
+};
+render();
+</script>
+</body>
+</html>
